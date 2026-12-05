@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>المساعد</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="خدمة العملاء">
+<meta name="theme-color" content="#0f1a16">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg">
+<style>
+:root{--c:#5ee6b8;--bg:#0f1a16;--card:#16261f;--line:#24402f;--tx:#e8f5ef}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:12px;padding:calc(env(safe-area-inset-top) + 12px) 16px 12px;border-bottom:1px solid var(--line)}
+.av{width:44px;height:44px;border-radius:50%;background:var(--c);color:#06231a;display:grid;place-items:center;font-weight:800;position:relative}
+.av i{position:absolute;bottom:0;inset-inline-start:0;width:12px;height:12px;border-radius:50%;background:#3ddc84;border:2px solid var(--bg)}
+header b{display:block;font-size:17px}header small{color:#8fb3a2}
+#chat{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+.m{max-width:85%;padding:12px 16px;border-radius:20px;line-height:1.7;white-space:pre-wrap;font-size:16px;animation:in .2s ease}
+.bot{background:var(--c);color:#06231a;border-end-start-radius:6px;align-self:flex-start}
+.me{background:var(--card);border:1px solid var(--line);align-self:flex-end;border-end-end-radius:6px}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+#chips{display:flex;flex-direction:column;gap:8px;padding:0 16px 8px}
+.chip{background:var(--card);border:1px solid var(--line);color:var(--tx);border-radius:18px;padding:14px 16px;text-align:start;font-size:15px;cursor:pointer;font-family:inherit}
+.chip:active{background:var(--line)}
+form{display:flex;gap:8px;padding:10px 16px calc(env(safe-area-inset-bottom) + 10px);border-top:1px solid var(--line)}
+input{flex:1;background:var(--card);border:1px solid var(--line);border-radius:26px;padding:14px 18px;color:var(--tx);font-size:16px;font-family:inherit;outline:none;min-width:0}
+input:focus{border-color:var(--c)}
+button.send{width:48px;height:48px;border-radius:50%;border:0;background:var(--c);color:#06231a;font-size:22px;font-weight:800;cursor:pointer}
+a.wa{color:#06231a;font-weight:700}
+</style>
+</head>
+<body>
+<header><div class="av" id="av">L<i></i></div><div><b id="en"></b><small id="ar"></small></div></header>
+<div id="chat"></div>
+<div id="chips"></div>
+<form id="f" autocomplete="off"><input id="in" enterkeyhint="send"><button class="send" aria-label="إرسال">↑</button></form>
+<script>
+const $ = (id) => document.getElementById(id);
+const T = new URLSearchParams(location.search).get('t') || 'lch';
+let cfg, order = null, step = null;
+
+const chat = $('chat'), chips = $('chips'), inp = $('in');
+const say = (txt, who = 'bot', html = false) => {
+  const d = document.createElement('div'); d.className = 'm ' + who;
+  html ? (d.innerHTML = txt) : (d.textContent = txt);
+  chat.appendChild(d); chat.scrollTop = chat.scrollHeight; return d;
+};
+const setChips = (list) => {
+  chips.innerHTML = '';
+  list.forEach(([label, fn]) => {
+    const b = document.createElement('button'); b.className = 'chip'; b.type = 'button'; b.textContent = label;
+    b.onclick = () => { say(label, 'me'); setChips([]); fn(); }; chips.appendChild(b);
+  });
+};
+const home = () => setChips([
+  ['🛒 عايز أطلب', startOrder],
+  ...(cfg.catalog.length ? [['📋 المنتجات والأسعار', showCatalog]] : []),
+  ['🚚 التوصيل والدفع', () => { say(cfg.delivery + '\nالدفع: ' + cfg.payments.join(' / ')); home(); }],
+  ['🕘 مواعيدكم إيه؟', () => { say(cfg.hours); home(); }],
+  ['👤 عايز أكلم موظف', human],
+]);
+function human() {
+  const l = `https://wa.me/${cfg.whatsapp}?text=${encodeURIComponent('أهلاً، عايز أسأل عن...')}`;
+  say(`تقدر تكلمنا مباشرة على واتساب:\n<a class="wa" href="${l}" target="_blank" rel="noopener">فتح واتساب</a>`, 'bot', true); home();
+}
+function showCatalog() {
+  say(cfg.catalog.map((p) => `• ${p.name} — ${p.price} ج`).join('\n')); home();
+}
+
+// ---- order flow ----
+const steps = ['items', 'name', 'phone', 'address', 'payment', 'confirm'];
+const ask = {
+  items: () => { say('اكتب الأصناف والكميات اللي عايزها.' + (cfg.catalog.length ? '\nأو اختار من الأزرار:' : '')); 
+    setChips([...cfg.catalog.map((p) => [`${p.name} — ${p.price} ج`, () => addItem(p.name)]), ['✍️ هكتب الطلب بنفسي', () => { say('اكتب طلبك في الخانة تحت 👇'); inp.focus(); }]]); },
+  name: () => { say('اسمك إيه؟'); setChips([]); inp.focus(); },
+  phone: () => { say('رقم موبايلك للتواصل؟'); inp.inputMode = 'tel'; },
+  address: () => { say('العنوان بالتفصيل (المنطقة، الشارع، رقم العمارة...)؟'); inp.inputMode = 'text'; },
+  payment: () => { say('هتدفع إزاي؟'); setChips(cfg.payments.map((p) => [p, () => { order.payment = p; next(); }])); },
+  confirm: () => {
+    say(`راجع طلبك:\n📦 ${order.items}\n👤 ${order.name}\n📞 ${order.phone}\n📍 ${order.address}\n💳 ${order.payment}`);
+    setChips([['✅ تأكيد الطلب', submit], ['✏️ تعديل (ابدأ من الأول)', startOrder], ['❌ إلغاء', () => { order = step = null; say('تمام، اتلغى الطلب.'); home(); }]]);
+  },
+};
+const next = () => { step = steps[steps.indexOf(step) + 1]; ask[step](); };
+function startOrder() { order = { items: '', name: '', phone: '', address: '', payment: '' }; step = 'items'; ask.items(); }
+function addItem(n) { order.items += (order.items ? '، ' : '') + n; say('اتضاف: ' + n); setChips([['➕ صنف تاني', ask.items], ['➡️ كمّل', next]]); }
+
+async function submit() {
+  setChips([]); const w = say('جاري إرسال الطلب…');
+  try {
+    const r = await fetch('/api/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ t: T, ...order }) });
+    const j = await r.json(); w.remove();
+    if (!r.ok) { say('❗ ' + (j.error || 'حصلت مشكلة')); return ask.confirm(); }
+    say(`تم استلام طلبك ✅\nرقم الطلب: #${j.id}\nهنكلمك على ${order.phone} للتأكيد.`);
+    order = step = null; home();
+  } catch { w.remove(); say('❗ مفيش اتصال، حاول تاني.'); ask.confirm(); }
+}
+
+// ---- free text ----
+$('f').onsubmit = (e) => {
+  e.preventDefault(); const v = inp.value.trim(); if (!v) return; inp.value = ''; say(v, 'me');
+  if (step === 'items') { order.items += (order.items ? '، ' : '') + v; return next(); }
+  if (step === 'name') { order.name = v; return next(); }
+  if (step === 'phone') { if (!/^[+\d\s-]{8,20}$/.test(v)) { say('الرقم شكله غلط، اكتبه تاني (أرقام فقط).'); return; } order.phone = v; return next(); }
+  if (step === 'address') { order.address = v; return next(); }
+  if (step) return; // payment/confirm use buttons
+  if (/سعر|بكام|كام/.test(v) && cfg.catalog.length) return showCatalog();
+  if (/ميعاد|مواعيد|فتح|تقفل/.test(v)) { say(cfg.hours); return home(); }
+  if (/توصيل|دفع|فودافون/.test(v)) { say(cfg.delivery + '\nالدفع: ' + cfg.payments.join(' / ')); return home(); }
+  if (/اطلب|طلب|عايز|محتاج/.test(v)) { order = { items: v, name: '', phone: '', address: '', payment: '' }; step = 'items'; return next(); }
+  say('مش متأكد إني فهمت. اختار من الأزرار أو كلم موظف.'); home();
+};
+
+(async () => {
+  cfg = await (await fetch('/api/config?t=' + encodeURIComponent(T))).json();
+  document.documentElement.style.setProperty('--c', cfg.color); document.documentElement.style.setProperty('--bg', cfg.bg);
+  $('en').textContent = cfg.name; $('ar').textContent = cfg.nameAr; $('av').firstChild.textContent = cfg.initial;
+  inp.placeholder = cfg.placeholder; document.title = cfg.nameAr;
+  say(cfg.welcome); home();
+})();
+</script>
+</body>
+</html>

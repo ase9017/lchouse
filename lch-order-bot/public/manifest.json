@@ -1,0 +1,3 @@
+{ "name": "خدمة العملاء", "short_name": "الطلبات", "start_url": "/?t=lch", "display": "standalone",
+  "background_color": "#0f1a16", "theme_color": "#0f1a16", "lang": "ar", "dir": "rtl",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }] }

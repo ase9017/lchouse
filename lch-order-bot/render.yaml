@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: lch-order-bot
+    runtime: node
+    plan: starter            # free plan wipes files on redeploy; a persistent disk needs a paid plan
+    buildCommand: echo no build
+    startCommand: node server.js
+    disk:
+      name: orders
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: ADMIN_KEY
+        sync: false          # you enter it in the dashboard
+      - key: RESEND_API_KEY
+        sync: false
+      - key: ORDER_EMAIL_TO
+        sync: false
