@@ -4,19 +4,19 @@ import { useServerFn } from "@tanstack/react-start";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { ArrowRight, Bot, Loader2, Minus, Plus, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { askAssistant } from "@/lib/chat.functions";
 import { AVAILABILITY_LABELS, CONTACT, nf, type Product } from "@/lib/brand";
 import { catalogQuery } from "@/lib/catalog.functions";
 import { productImage } from "@/lib/product-images";
 import { cleanCart, customerSchema, quoteSchema } from "@/lib/quote";
+import { matchesWords, normalize, queryWords, searchText } from "@/lib/search";
 import { submitQuote } from "@/lib/quotes.functions";
 
 export const Route = createFileRoute("/chat")({
   loader: ({ context }) => context.queryClient.ensureQueryData(catalogQuery),
   head: () => ({
     meta: [
-      { title: "المساعد | لايت كرنت هاوس" },
-      { name: "description", content: "اسأل المساعد عن كاميرات المراقبة والشبكات والإكسسوارات، وسجّل طلب عرض سعر من نفس المحادثة." },
+      { title: "اطلب من لايت كرنت هاوس" },
+      { name: "description", content: "ابحث في كاميرات المراقبة والشبكات والإكسسوارات، وسجّل طلب عرض سعر من نفس المحادثة." },
       { name: "apple-mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-title", content: "لايت كرنت هاوس" },
     ],
@@ -28,13 +28,19 @@ type Entry = { id: number; role: "user" | "assistant"; text: string; products?: 
 type Flow = { step: "name" | "phone" | "notes" | "confirm"; name: string; phone: string; notes: string };
 type Chip = { label: string; run: () => void };
 
-const GREETING = "أهلاً بيك في لايت كرنت هاوس! 💡\nاسألني عن أي منتج، أو قولّي محتاج إيه وأنا أرشحلك. وتقدر تسجّل طلب عرض سعر من هنا.";
+const GREETING = "أهلاً بيك في لايت كرنت هاوس! 💡\nاكتب اسم المنتج أو الموديل أو الماركة وأنا أدورلك في الكتالوج، أو اختار من الأزرار. وتقدر تسجّل طلب عرض سعر من هنا.";
+const PRICE_NOTE = "الأسعار مش بتتعرض على الموقع. ضيف المنتجات للسلة واطلب عرض سعر، والشركة هتتواصل معاك بالسعر النهائي والتوافر.";
+const STOP = new Set(["عايز", "عاوز", "محتاج", "محتاجه", "ابغي", "اريد", "عندكم", "عندك", "فيه", "في", "ازاي", "كام", "بكام", "ايه", "لو", "سمحت", "من", "على", "عن", "ممكن", "رشحلي", "رشح", "هل", "يا", "سعر", "اسعار", "الاسعار", "ثمن", "تمن", "التكلفه", "تكلفه"].map(normalize));
 const ARABIC_DIGITS = "٠١٢٣٤٥٦٧٨٩";
 const normalizePhone = (s: string) => s.replace(/[٠-٩]/g, (d) => String(ARABIC_DIGITS.indexOf(d))).replace(/[\s-]/g, "");
+
+// Search words: drop filler words and the Arabic definite article so «الهارد» finds «هارد».
+const searchWords = (v: string) => queryWords(v).filter((w) => !STOP.has(w)).map((w) => (w.length > 3 && w.startsWith("ال") ? w.slice(2) : w));
 
 function ChatPage() {
   const { data: catalog } = useSuspenseQuery(catalogQuery);
   const byId = useMemo(() => Object.fromEntries(catalog.products.map((p) => [p.id, p])) as Record<string, Product>, [catalog.products]);
+  const indexed = useMemo(() => catalog.products.map((p) => ({ p, text: searchText(p) })), [catalog.products]);
   const [log, setLog] = useState<Entry[]>([{ id: 0, role: "assistant", text: GREETING, local: true }]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -44,7 +50,7 @@ function ChatPage() {
   const nextId = useRef(1);
   const requestKey = useRef("");
   const endRef = useRef<HTMLDivElement>(null);
-  const ask = useServerFn(askAssistant);
+  const [showCats, setShowCats] = useState(false);
   const save = useServerFn(submitQuote);
 
   // Same localStorage cart as the main storefront, so items added here show up there and vice versa.
@@ -73,26 +79,36 @@ function ChatPage() {
     if (delta > 0) window.__lovableEvents?.track?.("project.product_added_to_cart", { product_id: id, category: byId[id]?.c ?? "", source: "assistant" });
   };
 
-  async function askAI(content: string) {
-    const message = content.trim().slice(0, 1000);
-    if (!message || busy) return;
-    const history = [...log.filter((e) => !e.local).map((e) => ({ role: e.role, content: e.text })), { role: "user" as const, content: message }]
-      .slice(-12).map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
-    while (history[0]?.role !== "user") history.shift();
-    push({ role: "user", text: message });
-    setText(""); setBusy(true);
-    window.__lovableEvents?.track?.("project.assistant_message_sent", { turn: history.filter((m) => m.role === "user").length });
-    try {
-      const res = await ask({ data: { messages: history } });
-      push({ role: "assistant", text: res.reply, products: res.products });
-    } catch {
-      push({ role: "assistant", text: "حصلت مشكلة في الاتصال. جرب تاني بعد شوية.", local: true });
-    } finally { setBusy(false); }
+  function showProducts(title: string, list: Product[]) {
+    const shown = list.slice(0, 5);
+    const more = list.length > shown.length ? `\n(عرضت أول ${nf(shown.length)} من ${nf(list.length)}. اكتب الماركة أو الموديل لتضييق البحث)` : "";
+    push({ role: "assistant", text: `${title}${more}`, products: shown, local: true });
+  }
+  // Plain catalogue search, no AI: every word must match; if nothing matches fully, show the closest partial matches.
+  function search(query: string) {
+    const words = searchWords(query);
+    if (!words.length) { say("اكتب اسم المنتج أو الموديل أو الماركة، مثلاً: كاميرا داهوا خارجي، أو هارد 2 تيرا."); return; }
+    const exact = indexed.filter((i) => matchesWords(i.text, words)).map((i) => i.p);
+    if (exact.length) { showProducts(`لقيت ${nf(exact.length)} منتج:`, exact); return; }
+    const strong = words.filter((w) => w.length >= 3); // single digits would match nearly every product
+    const near = indexed.map((i) => ({ p: i.p, s: strong.filter((w) => matchesWords(i.text, [w])).length })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s).map((x) => x.p);
+    if (near.length) { showProducts("مفيش نتيجة مطابقة تماماً، دي أقرب المنتجات:", near); return; }
+    say("ملقتش منتج بالاسم ده. جرب كلمة أبسط، أو اختار من «الأقسام»، أو كلمنا ونوصلك للمنتج.");
+  }
+  function contactInfo() { say(`تليفون / واتساب: ${CONTACT.phone}\nhttps://wa.me/${CONTACT.wa}\nالإيميل: ${CONTACT.email}`); }
+  function route(v: string) {
+    const n = normalize(v);
+    if (/عرض سعر|اطلب|سله|طلب/.test(n)) { startQuote(false); return; }
+    if (/تواصل|تليفون|واتس|ايميل|مواعيد|رقمكم/.test(n)) { contactInfo(); return; }
+    const hasPrice = /سعر|اسعار|بكام|ثمن|تمن|تكلفه/.test(n);
+    if (hasPrice) say(PRICE_NOTE);
+    if (hasPrice && !searchWords(v).length) return;
+    search(v);
   }
 
   // ---- quote request inside the chat (same validation and server function as the cart sheet) ----
-  function startQuote() {
-    userLocal("📋 السلة وطلب عرض سعر");
+  function startQuote(echo = true) {
+    if (echo) userLocal("📋 السلة وطلب عرض سعر");
     if (!ids.length) { say("السلة فاضية. اسألني عن منتج وأضيفه للسلة الأول، وبعدها نسجّل الطلب."); return; }
     say(`في سلتك:\n${ids.map((id) => `• ${byId[id]?.n ?? id} × ${nf(cart[id] ?? 0)}`).join("\n")}\n\nاسمك إيه؟`);
     requestKey.current = "";
@@ -145,19 +161,23 @@ function ChatPage() {
     if (!v || busy) return;
     if (flow && flow.step !== "confirm") advance(v);
     else if (flow) { setText(""); userLocal(v); say("اضغط «تأكيد وإرسال الطلب» أو «إلغاء»."); }
-    else void askAI(v);
+    else { setText(""); userLocal(v); route(v); }
   };
 
   const chips: Chip[] = flow
     ? flow.step === "notes" ? [{ label: "بدون ملاحظات", run: () => advance("-") }, { label: "❌ إلغاء", run: cancelFlow }]
     : flow.step === "confirm" ? [{ label: "✅ تأكيد وإرسال الطلب", run: () => void submit() }, { label: "❌ إلغاء", run: cancelFlow }]
     : [{ label: "❌ إلغاء", run: cancelFlow }]
+    : showCats ? [
+      ...catalog.categories.map((c) => ({ label: c.label, run: () => { userLocal(c.label); showProducts(`${c.label}:`, catalog.products.filter((p) => p.c === c.key)); setShowCats(false); } })),
+      { label: "↩️ رجوع", run: () => setShowCats(false) },
+    ]
     : [
-      { label: "📹 عايز كاميرات مراقبة", run: () => void askAI("عايز كاميرات مراقبة") },
-      { label: "🧰 محتاج سيستم كامل", run: () => void askAI("محتاج سيستم مراقبة كامل، ساعدني أختار") },
-      { label: count ? `📋 السلة وطلب عرض سعر (${nf(count)})` : "📋 السلة وطلب عرض سعر", run: startQuote },
-      { label: "💰 الأسعار؟", run: () => { userLocal("💰 الأسعار؟"); say("الأسعار مش بتتعرض على الموقع. ضيف المنتجات للسلة واطلب عرض سعر، والشركة هتتواصل معاك بالسعر النهائي والتوافر."); } },
-      { label: "📞 تواصل مع الشركة", run: () => { userLocal("📞 تواصل مع الشركة"); say(`تليفون / واتساب: ${CONTACT.phone}\nhttps://wa.me/${CONTACT.wa}\nالإيميل: ${CONTACT.email}`); } },
+      { label: "⭐ منتجات مميزة", run: () => { userLocal("⭐ منتجات مميزة"); const f = catalog.products.filter((p) => p.f); if (f.length) showProducts("منتجات مميزة:", f); else say("اكتب اسم المنتج اللي بتدور عليه."); } },
+      { label: "📂 الأقسام", run: () => { userLocal("📂 الأقسام"); say("اختار القسم:"); setShowCats(true); } },
+      { label: count ? `📋 السلة وطلب عرض سعر (${nf(count)})` : "📋 السلة وطلب عرض سعر", run: () => startQuote() },
+      { label: "💰 الأسعار؟", run: () => { userLocal("💰 الأسعار؟"); say(PRICE_NOTE); } },
+      { label: "📞 تواصل مع الشركة", run: () => { userLocal("📞 تواصل مع الشركة"); contactInfo(); } },
     ];
   const fresh = !log.some((e) => e.role === "user");
 
@@ -165,7 +185,7 @@ function ChatPage() {
     <header className="flex items-center gap-3 border-b border-border bg-ink px-4 py-3 text-ink-foreground" style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}>
       <Link to="/" aria-label="الرجوع للموقع" className="rounded p-1 hover:bg-ink-foreground/10"><ArrowRight className="h-5 w-5" /></Link>
       <Bot className="h-6 w-6 text-accent" />
-      <div className="min-w-0 flex-1"><b className="block text-sm">مساعد لايت كرنت هاوس</b><small className="opacity-70">يرشحلك المنتجات ويسجّل طلب عرض السعر</small></div>
+      <div className="min-w-0 flex-1"><b className="block text-sm">لايت كرنت هاوس</b><small className="opacity-70">ابحث في المنتجات وسجّل طلب عرض سعر</small></div>
     </header>
     <div className="flex-1 space-y-3 overflow-y-auto p-4 text-[15px]" aria-live="polite">
       {log.map((e) => <div key={e.id} className="space-y-2">
@@ -181,7 +201,7 @@ function ChatPage() {
     <form onSubmit={onSubmit} className="flex gap-2 border-t border-border p-3" style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}>
       <input value={text} onChange={(e) => setText(e.target.value)} maxLength={1000} disabled={busy} aria-label="رسالتك"
         inputMode={flow?.step === "phone" ? "tel" : "text"} enterKeyHint="send"
-        placeholder={flow?.step === "name" ? "اكتب اسمك…" : flow?.step === "phone" ? "رقم الموبايل…" : flow?.step === "notes" ? "ملاحظاتك…" : "اسأل لايت كرنت هاوس…"}
+        placeholder={flow?.step === "name" ? "اكتب اسمك…" : flow?.step === "phone" ? "رقم الموبايل…" : flow?.step === "notes" ? "ملاحظاتك…" : "اكتب اسم المنتج أو الموديل…"}
         className="h-12 min-w-0 flex-1 rounded-full border border-input bg-card px-4 text-base focus:outline-none focus:ring-2 focus:ring-ring" />
       <Button type="submit" size="icon" disabled={busy || !text.trim()} aria-label="إرسال" className="h-12 w-12 rounded-full"><Send /></Button>
     </form>
